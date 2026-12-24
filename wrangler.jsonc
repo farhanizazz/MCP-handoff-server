@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "mcp-server-handoff",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HANDOFF_HUB",
+        "class_name": "HandoffHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HandoffHub"]
+    }
+  ],
+  "vars": {
+    "GITHUB_OWNER": "",
+    "GITHUB_REPO": "",
+    "GITHUB_BRANCH": "main",
+    "GITHUB_FILE_PATH": "handoff.md",
+    "POLL_INTERVAL_SECONDS": "15"
+  }
+}
