@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  isAllowedGitHubUser,
+  parseCookies,
   timingSafeEqual,
-  verifyBearerToken,
   verifyGitHubSignature,
 } from "../src/auth.js";
 
@@ -30,30 +31,71 @@ describe("timingSafeEqual", () => {
   });
 });
 
-describe("verifyBearerToken", () => {
-  it("allows requests when expected token is unset or empty", () => {
-    const req = new Request("https://example.com/mcp");
-    expect(verifyBearerToken(req, undefined)).toBe(true);
-    expect(verifyBearerToken(req, "")).toBe(true);
-    expect(verifyBearerToken(req, "   ")).toBe(true);
+describe("isAllowedGitHubUser", () => {
+  it("defaults to GITHUB_OWNER when ALLOWED_GITHUB_USERS is unset or empty", () => {
+    expect(
+      isAllowedGitHubUser("FarhanIzazz", {
+        GITHUB_OWNER: "farhanizazz",
+        ALLOWED_GITHUB_USERS: "",
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedGitHubUser("someone-else", {
+        GITHUB_OWNER: "farhanizazz",
+        ALLOWED_GITHUB_USERS: undefined,
+      }),
+    ).toBe(false);
   });
 
-  it("accepts matching Bearer token and rejects missing/wrong tokens", () => {
-    const ok = new Request("https://example.com/mcp", {
-      headers: { Authorization: "Bearer super-secret" },
-    });
-    const wrong = new Request("https://example.com/mcp", {
-      headers: { Authorization: "Bearer wrong-secret" },
-    });
-    const wrongScheme = new Request("https://example.com/mcp", {
-      headers: { Authorization: "Basic super-secret" },
-    });
-    const missing = new Request("https://example.com/mcp");
+  it("supports comma-separated case-insensitive allowlists", () => {
+    const env = {
+      GITHUB_OWNER: "org-owner",
+      ALLOWED_GITHUB_USERS: "Alice, bob , Charlie",
+    };
+    expect(isAllowedGitHubUser("alice", env)).toBe(true);
+    expect(isAllowedGitHubUser("BOB", env)).toBe(true);
+    expect(isAllowedGitHubUser("org-owner", env)).toBe(false);
+    expect(isAllowedGitHubUser("eve", env)).toBe(false);
+  });
 
-    expect(verifyBearerToken(ok, "super-secret")).toBe(true);
-    expect(verifyBearerToken(wrong, "super-secret")).toBe(false);
-    expect(verifyBearerToken(wrongScheme, "super-secret")).toBe(false);
-    expect(verifyBearerToken(missing, "super-secret")).toBe(false);
+  it("supports wildcard '*' to allow any GitHub user", () => {
+    expect(
+      isAllowedGitHubUser("anyone", {
+        GITHUB_OWNER: "owner",
+        ALLOWED_GITHUB_USERS: "*",
+      }),
+    ).toBe(true);
+    expect(
+      isAllowedGitHubUser("anyone", {
+        GITHUB_OWNER: "owner",
+        ALLOWED_GITHUB_USERS: "alice, *",
+      }),
+    ).toBe(true);
+  });
+
+  it("denies all when both allowlist and owner are empty or login is blank", () => {
+    expect(
+      isAllowedGitHubUser("alice", {
+        GITHUB_OWNER: "",
+        ALLOWED_GITHUB_USERS: "",
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedGitHubUser("  ", {
+        GITHUB_OWNER: "owner",
+        ALLOWED_GITHUB_USERS: "*",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("parseCookies", () => {
+  it("parses multiple cookies and decodes values", () => {
+    expect(parseCookies(null)).toEqual({});
+    expect(parseCookies("__handoff_csrf=abc%20123; other=foo=bar")).toEqual({
+      __handoff_csrf: "abc 123",
+      other: "foo=bar",
+    });
   });
 });
 

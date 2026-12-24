@@ -4,7 +4,9 @@ import {
   base64ToUtf8,
   commitHandoffToGitHub,
   doesPushTouchFile,
+  extractTouchedProjects,
   fetchHandoffFromGitHub,
+  listGitHubProjectFiles,
   utf8ToBase64,
 } from "../src/github.js";
 import type { GitHubConfig } from "../src/types.js";
@@ -14,6 +16,7 @@ const config: GitHubConfig = {
   repo: "handoff-repo",
   branch: "main",
   filePath: "handoff.md",
+  handoffsDir: "handoffs",
   token: "ghp_test",
   apiBase: "https://api.github.test",
 };
@@ -192,5 +195,72 @@ describe("doesPushTouchFile", () => {
     expect(
       doesPushTouchFile({ ref: "refs/heads/main" }, "main", "handoff.md"),
     ).toBe(true);
+  });
+});
+
+describe("listGitHubProjectFiles", () => {
+  it("lists valid markdown project files and returns [] on 404", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify([
+            { type: "file", name: "app-b.md" },
+            { type: "file", name: "App-A.md" },
+            { type: "file", name: "README.txt" },
+            { type: "dir", name: "archive" },
+            { type: "file", name: "bad name.md" },
+          ]),
+          { status: 200 },
+        ),
+      ),
+    );
+    expect(await listGitHubProjectFiles(config)).toEqual(["app-a", "app-b"]);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Not Found", { status: 404 })),
+    );
+    expect(await listGitHubProjectFiles(config)).toEqual([]);
+  });
+});
+
+describe("extractTouchedProjects", () => {
+  it("extracts default and named project updates from push payloads", () => {
+    expect(
+      extractTouchedProjects(
+        {
+          ref: "refs/heads/main",
+          commits: [
+            { modified: ["handoff.md"], added: ["handoffs/app-a.md"] },
+            { removed: ["handoffs/app-b.md"], modified: ["README.md"] },
+          ],
+        },
+        "main",
+        "handoff.md",
+        "handoffs",
+      ),
+    ).toEqual(["app-a", "default", "app-b"]);
+
+    expect(
+      extractTouchedProjects(
+        {
+          ref: "refs/heads/other",
+          commits: [{ modified: ["handoffs/app-a.md"] }],
+        },
+        "main",
+        "handoff.md",
+        "handoffs",
+      ),
+    ).toEqual([]);
+
+    expect(
+      extractTouchedProjects(
+        { ref: "refs/heads/main" },
+        "main",
+        "handoff.md",
+        "handoffs",
+      ),
+    ).toBe("all");
   });
 });

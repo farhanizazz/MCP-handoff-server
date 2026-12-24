@@ -1,4 +1,13 @@
-import type { Env, GitHubConfig } from "./types.js";
+import {
+  normalizeProjectName,
+  normalizeRepoPath,
+  projectFromRepoFilePath,
+} from "./projects.js";
+import {
+  DEFAULT_HANDOFFS_DIR,
+  type Env,
+  type GitHubConfig,
+} from "./types.js";
 
 const DEFAULT_API_BASE = "https://api.github.com";
 const USER_AGENT = "mcp-server-handoff/0.1.0";
@@ -39,9 +48,11 @@ export function getGitHubConfig(env: Env): GitHubConfig | null {
   }
 
   const branch = env.GITHUB_BRANCH?.trim() || "main";
-  const filePath = (env.GITHUB_FILE_PATH?.trim() || "handoff.md").replace(
-    /^\/+/,
-    "",
+  const filePath =
+    normalizeRepoPath(env.GITHUB_FILE_PATH?.trim() || "handoff.md") ||
+    "handoff.md";
+  const handoffsDir = normalizeRepoPath(
+    env.GITHUB_HANDOFFS_DIR?.trim() ?? DEFAULT_HANDOFFS_DIR,
   );
   const apiBase = (env.GITHUB_API_BASE?.trim() || DEFAULT_API_BASE).replace(
     /\/+$/,
@@ -49,7 +60,7 @@ export function getGitHubConfig(env: Env): GitHubConfig | null {
   );
   const token = env.GITHUB_TOKEN?.trim() || undefined;
 
-  return { owner, repo, branch, filePath, token, apiBase };
+  return { owner, repo, branch, filePath, handoffsDir, token, apiBase };
 }
 
 export function utf8ToBase64(text: string): string {
@@ -96,8 +107,10 @@ function buildHeaders(config: GitHubConfig): Headers {
 export async function fetchHandoffFromGitHub(
   config: GitHubConfig,
   currentEtag?: string | null,
+  filePath?: string,
 ): Promise<FetchHandoffResult> {
-  const encodedPath = encodeRepoPath(config.filePath);
+  const targetPath = normalizeRepoPath(filePath ?? config.filePath);
+  const encodedPath = encodeRepoPath(targetPath);
   const url = `${config.apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodedPath}?ref=${encodeURIComponent(config.branch)}`;
 
   const headers = buildHeaders(config);
@@ -118,7 +131,7 @@ export async function fetchHandoffFromGitHub(
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(
-      `GitHub GET ${config.filePath} failed (${response.status}): ${body.slice(0, 300)}`,
+      `GitHub GET ${targetPath} failed (${response.status}): ${body.slice(0, 300)}`,
     );
   }
 
@@ -132,12 +145,12 @@ export async function fetchHandoffFromGitHub(
 
   if (data.type && data.type !== "file") {
     throw new Error(
-      `GitHub path ${config.filePath} is type "${data.type}", expected "file"`,
+      `GitHub path ${targetPath} is type "${data.type}", expected "file"`,
     );
   }
 
   if (typeof data.sha !== "string") {
-    throw new Error(`GitHub response missing sha for ${config.filePath}`);
+    throw new Error(`GitHub response missing sha for ${targetPath}`);
   }
 
   const rawContent = typeof data.content === "string" ? data.content : "";
@@ -161,6 +174,7 @@ export async function commitHandoffToGitHub(
     content: string;
     sha?: string | null;
     message: string;
+    filePath?: string;
   },
 ): Promise<CommitHandoffResult> {
   if (!config.token) {
@@ -169,7 +183,8 @@ export async function commitHandoffToGitHub(
     );
   }
 
-  const encodedPath = encodeRepoPath(config.filePath);
+  const targetPath = normalizeRepoPath(params.filePath ?? config.filePath);
+  const encodedPath = encodeRepoPath(targetPath);
   const url = `${config.apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodedPath}`;
 
   const headers = buildHeaders(config);
@@ -193,14 +208,14 @@ export async function commitHandoffToGitHub(
   if (response.status === 409) {
     const body = await response.text().catch(() => "");
     throw new GitHubConflictError(
-      `GitHub PUT ${config.filePath} conflict (409): ${body.slice(0, 300)}`,
+      `GitHub PUT ${targetPath} conflict (409): ${body.slice(0, 300)}`,
     );
   }
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(
-      `GitHub PUT ${config.filePath} failed (${response.status}): ${body.slice(0, 300)}`,
+      `GitHub PUT ${targetPath} failed (${response.status}): ${body.slice(0, 300)}`,
     );
   }
 
@@ -212,7 +227,7 @@ export async function commitHandoffToGitHub(
   };
 
   if (typeof data.content?.sha !== "string") {
-    throw new Error(`GitHub PUT response missing content.sha for ${config.filePath}`);
+    throw new Error(`GitHub PUT response missing content.sha for ${targetPath}`);
   }
 
   return {
@@ -223,14 +238,98 @@ export async function commitHandoffToGitHub(
   };
 }
 
+export async function listGitHubProjectFiles(
+  config: GitHubConfig,
+): Promise<string[]> {
+  const dirPath = normalizeRepoPath(config.handoffsDir);
+  const encodedPath = dirPath ? `/${encodeRepoPath(dirPath)}` : "";
+  const url = `${config.apiBase}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents${encodedPath}?ref=${encodeURIComponent(config.branch)}`;
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: buildHeaders(config),
+  });
+
+  if (response.status === 404) {
+    return [];
+  }
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(
+      `GitHub GET ${dirPath || "/"} failed (${response.status}): ${body.slice(0, 300)}`,
+    );
+  }
+
+  const data = (await response.json()) as unknown;
+  if (!Array.isArray(data)) {
+    return [];
+  }
+
+  const projects = new Set<string>();
+  for (const item of data) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as { type?: unknown; name?: unknown };
+    if (entry.type !== "file" || typeof entry.name !== "string") continue;
+    if (!entry.name.toLowerCase().endsWith(".md")) continue;
+    try {
+      projects.add(normalizeProjectName(entry.name));
+    } catch {
+      // Skip filenames that don't match valid project slugs
+    }
+  }
+
+  return Array.from(projects).sort();
+}
+
 interface GitHubCommitPayload {
   added?: unknown;
   modified?: unknown;
   removed?: unknown;
 }
 
-function normalizePath(p: string): string {
-  return p.replace(/^\/+/, "");
+export function extractTouchedProjects(
+  payload: unknown,
+  branch: string,
+  defaultFilePath: string,
+  handoffsDir: string,
+): string[] | "all" {
+  if (!payload || typeof payload !== "object") {
+    return [];
+  }
+
+  const record = payload as Record<string, unknown>;
+  const expectedRef = `refs/heads/${branch}`;
+  if (record.ref !== expectedRef) {
+    return [];
+  }
+
+  if (!Array.isArray(record.commits)) {
+    return "all";
+  }
+
+  const touched = new Set<string>();
+  for (const commit of record.commits) {
+    if (!commit || typeof commit !== "object") continue;
+    const c = commit as GitHubCommitPayload;
+    for (const field of ["added", "modified", "removed"] as const) {
+      const list = c[field];
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (typeof item !== "string") continue;
+        const project = projectFromRepoFilePath(
+          item,
+          defaultFilePath,
+          handoffsDir,
+        );
+        if (project) {
+          touched.add(project);
+        }
+      }
+    }
+  }
+
+  return Array.from(touched);
 }
 
 export function doesPushTouchFile(
@@ -252,7 +351,7 @@ export function doesPushTouchFile(
     return true;
   }
 
-  const target = normalizePath(filePath);
+  const target = normalizeRepoPath(filePath);
   for (const commit of record.commits) {
     if (!commit || typeof commit !== "object") continue;
     const c = commit as GitHubCommitPayload;
@@ -260,7 +359,7 @@ export function doesPushTouchFile(
       const list = c[field];
       if (Array.isArray(list)) {
         for (const item of list) {
-          if (typeof item === "string" && normalizePath(item) === target) {
+          if (typeof item === "string" && normalizeRepoPath(item) === target) {
             return true;
           }
         }

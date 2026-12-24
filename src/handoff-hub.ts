@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import {
   SubscribeRequestSchema,
@@ -11,28 +11,49 @@ import {
   commitHandoffToGitHub,
   fetchHandoffFromGitHub,
   getGitHubConfig,
+  listGitHubProjectFiles,
 } from "./github.js";
-import { HANDOFF_URI, type Env, type HandoffState } from "./types.js";
+import {
+  getProjectFilePath,
+  getProjectUri,
+  normalizeProjectName,
+  normalizeRepoPath,
+  parseProjectFromUri,
+} from "./projects.js";
+import {
+  DEFAULT_HANDOFFS_DIR,
+  DEFAULT_PROJECT,
+  HANDOFF_URI,
+  type Env,
+  type HandoffState,
+} from "./types.js";
 
 const DEFAULT_MEMORY_CONTENT = `# handoff.md
 
 No handoff notes yet. Use \`write_handoff\` or \`append_handoff\` to publish an update, or configure \`GITHUB_OWNER\` and \`GITHUB_REPO\` to sync from GitHub.
 `;
 
+const DIRECTORY_CACHE_TTL_MS = 30_000;
+
 interface SessionEntry {
   id: string;
   server: McpServer;
   transport: WebStandardStreamableHTTPServerTransport;
-  subscribedUris: Set<string>;
+  /** Map from exact subscribed URI -> normalized project name */
+  subscribedUris: Map<string, string>;
+  defaultProject: string;
+  authenticatedUser?: string;
 }
 
 interface WaiterEntry {
+  project: string;
   sinceRevision: number;
   resolve: (updated: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
-interface StateRow {
+interface ProjectRow {
+  project: string;
   content: string;
   sha: string | null;
   etag: string | null;
@@ -40,6 +61,23 @@ interface StateRow {
   updated_at: string;
   source: string;
   html_url: string | null;
+}
+
+interface LegacyStateRow {
+  content: string;
+  sha: string | null;
+  etag: string | null;
+  revision: number;
+  updated_at: string;
+  source: string;
+  html_url: string | null;
+}
+
+interface SyncResult {
+  project: string;
+  updated: boolean;
+  revision: number;
+  sha: string | null;
 }
 
 const textEncoder = new TextEncoder();
@@ -92,17 +130,18 @@ function formatAppend(existing: string, section: string, author?: string): strin
 export class HandoffHub extends DurableObject<Env> {
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly waiters = new Set<WaiterEntry>();
-  private state: HandoffState;
-  private hasSyncedFromGitHub = false;
-  private syncInFlight: Promise<{ updated: boolean; revision: number; sha: string | null }> | null =
-    null;
+  private readonly projects = new Map<string, HandoffState>();
+  private readonly syncedProjects = new Set<string>();
+  private readonly syncInFlight = new Map<string, Promise<SyncResult>>();
+  private cachedGitHubProjects: string[] = [];
+  private cachedGitHubProjectsAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
 
     ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS handoff_state (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
+      CREATE TABLE IF NOT EXISTS handoff_projects (
+        project TEXT PRIMARY KEY,
         content TEXT NOT NULL,
         sha TEXT,
         etag TEXT,
@@ -115,15 +154,59 @@ export class HandoffHub extends DurableObject<Env> {
 
     const ghConfig = getGitHubConfig(env);
     const mode = ghConfig ? "github" : "memory";
-    const rows = ctx.storage.sql
+
+    // Safely migrate legacy single-file handoff_state row into handoff_projects('default')
+    const legacyTable = ctx.storage.sql
       .exec<Record<string, SqlStorageValue>>(
-        "SELECT content, sha, etag, revision, updated_at, source, html_url FROM handoff_state WHERE id = 1",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'handoff_state'",
       )
       .toArray();
 
-    if (rows.length > 0) {
-      const row = rows[0] as unknown as StateRow;
-      this.state = {
+    if (legacyTable.length > 0) {
+      const hasDefault = ctx.storage.sql
+        .exec<Record<string, SqlStorageValue>>(
+          "SELECT project FROM handoff_projects WHERE project = ?",
+          DEFAULT_PROJECT,
+        )
+        .toArray();
+
+      if (hasDefault.length === 0) {
+        const legacyRows = ctx.storage.sql
+          .exec<Record<string, SqlStorageValue>>(
+            "SELECT content, sha, etag, revision, updated_at, source, html_url FROM handoff_state WHERE id = 1",
+          )
+          .toArray();
+
+        if (legacyRows.length > 0) {
+          const row = legacyRows[0] as unknown as LegacyStateRow;
+          ctx.storage.sql.exec(
+            `
+            INSERT INTO handoff_projects (project, content, sha, etag, revision, updated_at, source, html_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `,
+            DEFAULT_PROJECT,
+            row.content,
+            row.sha ?? null,
+            row.etag ?? null,
+            Number(row.revision) || 0,
+            row.updated_at,
+            row.source,
+            row.html_url ?? null,
+          );
+        }
+      }
+    }
+
+    const rows = ctx.storage.sql
+      .exec<Record<string, SqlStorageValue>>(
+        "SELECT project, content, sha, etag, revision, updated_at, source, html_url FROM handoff_projects",
+      )
+      .toArray();
+
+    for (const rawRow of rows) {
+      const row = rawRow as unknown as ProjectRow;
+      this.projects.set(row.project, {
+        project: row.project,
         content: row.content,
         sha: row.sha ?? null,
         etag: row.etag ?? null,
@@ -132,10 +215,38 @@ export class HandoffHub extends DurableObject<Env> {
         source: row.source,
         htmlUrl: row.html_url ?? null,
         mode,
-      };
-    } else {
-      this.state = {
-        content: mode === "memory" ? DEFAULT_MEMORY_CONTENT : "",
+      });
+    }
+
+    // Ensure the default project always exists in memory map
+    this.getOrInitState(DEFAULT_PROJECT);
+  }
+
+  private getFilePathForProject(project: string): string {
+    const ghConfig = getGitHubConfig(this.env);
+    const defaultFilePath =
+      ghConfig?.filePath ??
+      (normalizeRepoPath(this.env.GITHUB_FILE_PATH?.trim() || "handoff.md") ||
+        "handoff.md");
+    const handoffsDir =
+      ghConfig?.handoffsDir ??
+      normalizeRepoPath(
+        this.env.GITHUB_HANDOFFS_DIR?.trim() ?? DEFAULT_HANDOFFS_DIR,
+      );
+    return getProjectFilePath(project, defaultFilePath, handoffsDir);
+  }
+
+  private getOrInitState(project: string): HandoffState {
+    const normalized = normalizeProjectName(project);
+    let state = this.projects.get(normalized);
+    if (!state) {
+      const mode = getGitHubConfig(this.env) ? "github" : "memory";
+      state = {
+        project: normalized,
+        content:
+          mode === "memory" && normalized === DEFAULT_PROJECT
+            ? DEFAULT_MEMORY_CONTENT
+            : "",
         sha: null,
         etag: null,
         revision: 0,
@@ -144,7 +255,9 @@ export class HandoffHub extends DurableObject<Env> {
         htmlUrl: null,
         mode,
       };
+      this.projects.set(normalized, state);
     }
+    return state;
   }
 
   private getPollIntervalMs(): number {
@@ -153,18 +266,33 @@ export class HandoffHub extends DurableObject<Env> {
     return seconds * 1000;
   }
 
-  private countSubscribers(): number {
+  private countSubscribers(project?: string): number {
     let count = 0;
     for (const session of this.sessions.values()) {
-      if (session.subscribedUris.has(HANDOFF_URI)) {
-        count++;
+      for (const subscribedProject of session.subscribedUris.values()) {
+        if (project === undefined || subscribedProject === project) {
+          count++;
+        }
       }
     }
     return count;
   }
 
+  private getActiveProjects(): string[] {
+    const active = new Set<string>();
+    for (const session of this.sessions.values()) {
+      for (const project of session.subscribedUris.values()) {
+        active.add(project);
+      }
+    }
+    for (const waiter of this.waiters) {
+      active.add(waiter.project);
+    }
+    return Array.from(active);
+  }
+
   private hasActiveListeners(): boolean {
-    return this.countSubscribers() > 0 || this.waiters.size > 0;
+    return this.getActiveProjects().length > 0;
   }
 
   private async schedulePollIfNeeded(): Promise<void> {
@@ -181,12 +309,12 @@ export class HandoffHub extends DurableObject<Env> {
     }
   }
 
-  private persistState(): void {
+  private persistState(state: HandoffState): void {
     this.ctx.storage.sql.exec(
       `
-      INSERT INTO handoff_state (id, content, sha, etag, revision, updated_at, source, html_url)
-      VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
+      INSERT INTO handoff_projects (project, content, sha, etag, revision, updated_at, source, html_url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project) DO UPDATE SET
         content = excluded.content,
         sha = excluded.sha,
         etag = excluded.etag,
@@ -195,70 +323,93 @@ export class HandoffHub extends DurableObject<Env> {
         source = excluded.source,
         html_url = excluded.html_url
       `,
-      this.state.content,
-      this.state.sha,
-      this.state.etag,
-      this.state.revision,
-      this.state.updatedAt,
-      this.state.source,
-      this.state.htmlUrl,
+      state.project,
+      state.content,
+      state.sha,
+      state.etag,
+      state.revision,
+      state.updatedAt,
+      state.source,
+      state.htmlUrl,
     );
   }
 
-  private async applyUpdate(update: {
-    content: string;
-    sha: string | null;
-    etag?: string | null;
-    source: string;
-    htmlUrl?: string | null;
-  }): Promise<boolean> {
+  private async applyUpdate(
+    project: string,
+    update: {
+      content: string;
+      sha: string | null;
+      etag?: string | null;
+      source: string;
+      htmlUrl?: string | null;
+    },
+  ): Promise<boolean> {
+    const normalized = normalizeProjectName(project);
+    const current = this.getOrInitState(normalized);
+    const isNewProject =
+      normalized !== DEFAULT_PROJECT &&
+      current.revision === 0 &&
+      update.source !== "github:missing";
     const nextSha = update.sha ?? (await sha256Hex(update.content));
     const unchanged =
-      this.state.revision > 0 &&
-      this.state.content === update.content &&
-      this.state.sha === nextSha;
+      current.revision > 0 &&
+      current.content === update.content &&
+      current.sha === nextSha;
 
     if (unchanged) {
       let metadataChanged = false;
-      if (update.etag !== undefined && update.etag !== this.state.etag) {
-        this.state.etag = update.etag;
+      if (update.etag !== undefined && update.etag !== current.etag) {
+        current.etag = update.etag;
         metadataChanged = true;
       }
-      if (
-        update.htmlUrl !== undefined &&
-        update.htmlUrl !== this.state.htmlUrl
-      ) {
-        this.state.htmlUrl = update.htmlUrl;
+      if (update.htmlUrl !== undefined && update.htmlUrl !== current.htmlUrl) {
+        current.htmlUrl = update.htmlUrl;
         metadataChanged = true;
       }
       if (metadataChanged) {
-        this.persistState();
+        this.persistState(current);
       }
       return false;
     }
 
-    this.state = {
+    const nextState: HandoffState = {
+      project: normalized,
       content: update.content,
       sha: nextSha,
-      etag: update.etag !== undefined ? update.etag : this.state.etag,
-      revision: this.state.revision + 1,
+      etag: update.etag !== undefined ? update.etag : current.etag,
+      revision: current.revision + 1,
       updatedAt: new Date().toISOString(),
       source: update.source,
-      htmlUrl:
-        update.htmlUrl !== undefined ? update.htmlUrl : this.state.htmlUrl,
+      htmlUrl: update.htmlUrl !== undefined ? update.htmlUrl : current.htmlUrl,
       mode: getGitHubConfig(this.env) ? "github" : "memory",
     };
 
-    this.persistState();
-    this.notifyWaiters();
-    await this.notifySubscribers();
+    this.projects.set(normalized, nextState);
+    this.persistState(nextState);
+
+    if (isNewProject) {
+      this.cachedGitHubProjectsAt = 0;
+      this.notifyResourceListChanged();
+    }
+
+    this.notifyWaiters(normalized, nextState.revision);
+    await this.notifySubscribers(normalized);
     return true;
   }
 
-  private notifyWaiters(): void {
-    const currentRevision = this.state.revision;
+  private notifyResourceListChanged(): void {
+    for (const entry of this.sessions.values()) {
+      try {
+        entry.server.sendResourceListChanged();
+      } catch {
+        // ignore closed sessions
+      }
+    }
+  }
+
+  private notifyWaiters(project: string, currentRevision: number): void {
     for (const waiter of Array.from(this.waiters)) {
-      if (currentRevision > waiter.sinceRevision) {
+      if (waiter.project === project && currentRevision > waiter.sinceRevision) {
         clearTimeout(waiter.timer);
         this.waiters.delete(waiter);
         waiter.resolve(true);
@@ -266,24 +417,26 @@ export class HandoffHub extends DurableObject<Env> {
     }
   }
 
-  private async notifySubscribers(): Promise<void> {
-    const targets: SessionEntry[] = [];
+  private async notifySubscribers(project: string): Promise<void> {
+    const notifications: Array<{ entry: SessionEntry; uri: string }> = [];
     for (const entry of this.sessions.values()) {
-      if (entry.subscribedUris.has(HANDOFF_URI)) {
-        targets.push(entry);
+      for (const [uri, subscribedProject] of entry.subscribedUris.entries()) {
+        if (subscribedProject === project) {
+          notifications.push({ entry, uri });
+        }
       }
     }
-    if (targets.length === 0) {
+    if (notifications.length === 0) {
       return;
     }
 
     await Promise.allSettled(
-      targets.map(async (entry) => {
+      notifications.map(async ({ entry, uri }) => {
         try {
-          await entry.server.server.sendResourceUpdated({ uri: HANDOFF_URI });
+          await entry.server.server.sendResourceUpdated({ uri });
         } catch (err) {
           console.error(
-            `Failed to push resource update to session ${entry.id}:`,
+            `Failed to push resource update (${uri}) to session ${entry.id}:`,
             err,
           );
         }
@@ -291,127 +444,183 @@ export class HandoffHub extends DurableObject<Env> {
     );
   }
 
-  private async ensureSynced(force = false): Promise<{
-    updated: boolean;
-    revision: number;
-    sha: string | null;
-  }> {
+  private async ensureSynced(
+    project: string,
+    force = false,
+  ): Promise<SyncResult> {
+    const normalized = normalizeProjectName(project);
+    const state = this.getOrInitState(normalized);
     const ghConfig = getGitHubConfig(this.env);
+
     if (!ghConfig) {
-      if (this.state.sha === null) {
-        this.state.sha = await sha256Hex(this.state.content);
-        if (this.state.revision === 0) {
-          this.state.revision = 1;
-          this.state.updatedAt = new Date().toISOString();
+      if (state.sha === null) {
+        state.sha = await sha256Hex(state.content);
+        if (state.revision === 0) {
+          state.revision = 1;
+          state.updatedAt = new Date().toISOString();
         }
-        this.persistState();
+        this.persistState(state);
       }
       return {
+        project: normalized,
         updated: false,
-        revision: this.state.revision,
-        sha: this.state.sha,
+        revision: state.revision,
+        sha: state.sha,
       };
     }
 
-    if (!force && this.hasSyncedFromGitHub) {
+    if (!force && this.syncedProjects.has(normalized)) {
       return {
+        project: normalized,
         updated: false,
-        revision: this.state.revision,
-        sha: this.state.sha,
+        revision: state.revision,
+        sha: state.sha,
       };
     }
 
-    if (this.syncInFlight) {
-      return this.syncInFlight;
+    const existing = this.syncInFlight.get(normalized);
+    if (existing) {
+      return existing;
     }
 
-    this.syncInFlight = (async () => {
+    const filePath = this.getFilePathForProject(normalized);
+    const promise = (async (): Promise<SyncResult> => {
       try {
         const result = await fetchHandoffFromGitHub(
           ghConfig,
-          this.hasSyncedFromGitHub ? this.state.etag : null,
+          this.syncedProjects.has(normalized) ? state.etag : null,
+          filePath,
         );
-        this.hasSyncedFromGitHub = true;
+        this.syncedProjects.add(normalized);
 
         if (result.status === "not_modified") {
+          const latest = this.getOrInitState(normalized);
           return {
+            project: normalized,
             updated: false,
-            revision: this.state.revision,
-            sha: this.state.sha,
+            revision: latest.revision,
+            sha: latest.sha,
           };
         }
 
         if (result.status === "not_found") {
-          const updated = await this.applyUpdate({
+          const updated = await this.applyUpdate(normalized, {
             content: "",
             sha: null,
             etag: null,
             source: "github:missing",
             htmlUrl: null,
           });
+          const latest = this.getOrInitState(normalized);
           return {
+            project: normalized,
             updated,
-            revision: this.state.revision,
-            sha: this.state.sha,
+            revision: latest.revision,
+            sha: latest.sha,
           };
         }
 
-        const updated = await this.applyUpdate({
+        const updated = await this.applyUpdate(normalized, {
           content: result.content,
           sha: result.sha,
           etag: result.etag,
           source: "github",
           htmlUrl: result.htmlUrl,
         });
+        const latest = this.getOrInitState(normalized);
         return {
+          project: normalized,
           updated,
-          revision: this.state.revision,
-          sha: this.state.sha,
+          revision: latest.revision,
+          sha: latest.sha,
         };
       } finally {
-        this.syncInFlight = null;
+        this.syncInFlight.delete(normalized);
       }
     })();
 
-    return this.syncInFlight;
+    this.syncInFlight.set(normalized, promise);
+    return promise;
   }
 
-  private getMetadata() {
+  private async discoverProjects(refresh = false): Promise<string[]> {
+    const names = new Set<string>([DEFAULT_PROJECT]);
+    for (const [project, state] of this.projects.entries()) {
+      if (project === DEFAULT_PROJECT || state.revision > 0) {
+        names.add(project);
+      }
+    }
+
+    const ghConfig = getGitHubConfig(this.env);
+    if (ghConfig) {
+      const stale =
+        Date.now() - this.cachedGitHubProjectsAt > DIRECTORY_CACHE_TTL_MS;
+      if (refresh || stale || this.cachedGitHubProjectsAt === 0) {
+        try {
+          this.cachedGitHubProjects = await listGitHubProjectFiles(ghConfig);
+          this.cachedGitHubProjectsAt = Date.now();
+        } catch (err) {
+          console.error("Failed to list GitHub handoffs directory:", err);
+        }
+      }
+      for (const name of this.cachedGitHubProjects) {
+        names.add(name);
+      }
+    }
+
+    const others = Array.from(names)
+      .filter((n) => n !== DEFAULT_PROJECT)
+      .sort();
+    return [DEFAULT_PROJECT, ...others];
+  }
+
+  private getMetadata(project: string) {
+    const normalized = normalizeProjectName(project);
+    const state = this.getOrInitState(normalized);
     return {
-      uri: HANDOFF_URI,
-      revision: this.state.revision,
-      sha: this.state.sha,
-      updatedAt: this.state.updatedAt,
-      source: this.state.source,
-      htmlUrl: this.state.htmlUrl,
+      project: normalized,
+      uri: getProjectUri(normalized),
+      filePath: this.getFilePathForProject(normalized),
+      revision: state.revision,
+      sha: state.sha,
+      updatedAt: state.updatedAt,
+      source: state.source,
+      htmlUrl: state.htmlUrl,
       mode: getGitHubConfig(this.env) ? "github" : "memory",
-      subscribers: this.countSubscribers(),
+      subscribers: this.countSubscribers(normalized),
     };
   }
 
   private async writeContent(params: {
+    project: string;
     content: string;
     commitMessage?: string;
     expectedSha?: string;
     source: string;
   }) {
+    const normalized = normalizeProjectName(params.project);
     const ghConfig = getGitHubConfig(this.env);
-    await this.ensureSynced(false);
+    await this.ensureSynced(normalized, false);
+    const current = this.getOrInitState(normalized);
 
-    if (params.expectedSha && params.expectedSha !== this.state.sha) {
+    if (params.expectedSha && params.expectedSha !== current.sha) {
       throw new Error(
-        `SHA mismatch: expected ${params.expectedSha}, current is ${this.state.sha ?? "none"}. Re-read handoff.md and retry.`,
+        `SHA mismatch for project "${normalized}": expected ${params.expectedSha}, current is ${current.sha ?? "none"}. Re-read and retry.`,
       );
     }
 
+    const filePath = this.getFilePathForProject(normalized);
     if (ghConfig) {
       const committed = await commitHandoffToGitHub(ghConfig, {
         content: params.content,
-        sha: this.state.source === "github:missing" ? null : this.state.sha,
-        message: params.commitMessage?.trim() || "chore(handoff): update handoff.md",
+        sha: current.source === "github:missing" ? null : current.sha,
+        message:
+          params.commitMessage?.trim() ||
+          `chore(handoff): update ${filePath}`,
+        filePath,
       });
 
-      await this.applyUpdate({
+      await this.applyUpdate(normalized, {
         content: params.content,
         sha: committed.sha,
         etag: committed.etag,
@@ -419,35 +628,40 @@ export class HandoffHub extends DurableObject<Env> {
         htmlUrl: committed.htmlUrl,
       });
     } else {
-      await this.applyUpdate({
+      await this.applyUpdate(normalized, {
         content: params.content,
         sha: null,
         source: params.source,
       });
     }
 
-    return this.getMetadata();
+    return this.getMetadata(normalized);
   }
 
-  private createSession(): {
+  private createSession(
+    defaultProject: string,
+    authenticatedUser?: string,
+  ): {
     server: McpServer;
     transport: WebStandardStreamableHTTPServerTransport;
   } {
+    const normalizedDefault = normalizeProjectName(defaultProject);
+
     const server = new McpServer(
       {
         name: "mcp-server-handoff",
-        version: "0.1.0",
+        version: "0.2.0",
       },
       {
         capabilities: {
           resources: {
             subscribe: true,
-            listChanged: false,
+            listChanged: true,
           },
           tools: {},
         },
         instructions:
-          "Shared handoff.md stream. Subscribe to resource `handoff://handoff.md` for live push updates, or use `read_handoff`, `write_handoff`, `append_handoff`, and `wait_for_handoff_update`.",
+          `Multi-project handoff.md stream (session default project: "${normalizedDefault}"). Subscribe to \`handoff://handoff.md\` (default) or \`handoff://<project>\` for live push updates. Use \`list_handoffs\` to discover projects, or pass \`project\` to \`read_handoff\`, \`write_handoff\`, \`append_handoff\`, and \`wait_for_handoff_update\`.`,
       },
     );
 
@@ -460,7 +674,9 @@ export class HandoffHub extends DurableObject<Env> {
           id: sessionId,
           server,
           transport,
-          subscribedUris: new Set(),
+          subscribedUris: new Map(),
+          defaultProject: normalizedDefault,
+          authenticatedUser,
         };
         this.sessions.set(sessionId, entry);
       },
@@ -477,23 +693,72 @@ export class HandoffHub extends DurableObject<Env> {
       }
     };
 
+    const resolveProject = (raw?: string): string =>
+      raw !== undefined && raw.trim().length > 0
+        ? normalizeProjectName(raw)
+        : (entry?.defaultProject ?? normalizedDefault);
+
+    // Static default resource: handoff://handoff.md
     server.registerResource(
       "handoff",
       HANDOFF_URI,
       {
-        title: "handoff.md",
+        title: "handoff.md (default)",
         description:
-          "Live shared handoff.md document synced with GitHub (or local DO memory mode).",
+          "Live shared default handoff.md document synced with GitHub (or local DO memory mode).",
         mimeType: "text/markdown",
       },
       async (uri) => {
-        await this.ensureSynced(false);
+        await this.ensureSynced(DEFAULT_PROJECT, false);
+        const state = this.getOrInitState(DEFAULT_PROJECT);
         return {
           contents: [
             {
               uri: uri.toString(),
               mimeType: "text/markdown",
-              text: this.state.content,
+              text: state.content,
+            },
+          ],
+        };
+      },
+    );
+
+    // Dynamic per-project resources: handoff://{project}
+    server.registerResource(
+      "handoff-project",
+      new ResourceTemplate("handoff://{project}", {
+        list: async () => {
+          const allProjects = await this.discoverProjects(false);
+          const named = allProjects.filter((p) => p !== DEFAULT_PROJECT);
+          return {
+            resources: named.map((project) => ({
+              uri: getProjectUri(project),
+              name: project,
+              title: `${project} (${this.getFilePathForProject(project)})`,
+              description: `Shared handoff document for project "${project}".`,
+              mimeType: "text/markdown",
+            })),
+          };
+        },
+      }),
+      {
+        title: "Project handoff.md",
+        description:
+          "Named project handoff document stored under the configured handoffs directory.",
+        mimeType: "text/markdown",
+      },
+      async (uri, variables) => {
+        const rawVar = variables.project;
+        const candidate = Array.isArray(rawVar) ? rawVar[0] : rawVar;
+        const project = normalizeProjectName(candidate);
+        await this.ensureSynced(project, false);
+        const state = this.getOrInitState(project);
+        return {
+          contents: [
+            {
+              uri: uri.toString(),
+              mimeType: "text/markdown",
+              text: state.content,
             },
           ],
         };
@@ -502,14 +767,15 @@ export class HandoffHub extends DurableObject<Env> {
 
     server.server.setRequestHandler(SubscribeRequestSchema, async (request) => {
       const uri = request.params.uri;
-      if (uri !== HANDOFF_URI) {
+      const project = parseProjectFromUri(uri);
+      if (!project) {
         throw new Error(
-          `Unknown resource URI "${uri}". Only "${HANDOFF_URI}" is available.`,
+          `Invalid resource URI "${uri}". Use "${HANDOFF_URI}" or "handoff://<project>".`,
         );
       }
-      await this.ensureSynced(false);
+      await this.ensureSynced(project, false);
       if (entry) {
-        entry.subscribedUris.add(uri);
+        entry.subscribedUris.set(uri, project);
         await this.schedulePollIfNeeded();
       }
       return {};
@@ -526,26 +792,66 @@ export class HandoffHub extends DurableObject<Env> {
     );
 
     server.registerTool(
+      "list_handoffs",
+      {
+        title: "List handoff projects",
+        description:
+          "List all available handoff.md projects (default + named files under the handoffs directory).",
+        inputSchema: {
+          refresh: z
+            .boolean()
+            .optional()
+            .describe("If true, re-fetch the handoffs directory listing from GitHub."),
+        },
+      },
+      async ({ refresh }) => {
+        const names = await this.discoverProjects(Boolean(refresh));
+        const items = names.map((name) => this.getMetadata(name));
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  defaultProject: entry?.defaultProject ?? normalizedDefault,
+                  projects: items,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      },
+    );
+
+    server.registerTool(
       "read_handoff",
       {
         title: "Read handoff.md",
         description:
-          "Read the current handoff.md contents along with revision, SHA, sync mode, and subscriber count.",
+          "Read a project's handoff.md contents along with revision, SHA, sync mode, and subscriber count.",
         inputSchema: {
+          project: z
+            .string()
+            .optional()
+            .describe("Project name (defaults to this session's default project)."),
           refresh: z
             .boolean()
             .optional()
             .describe("If true, force a conditional fetch from GitHub before reading."),
         },
       },
-      async ({ refresh }) => {
-        await this.ensureSynced(Boolean(refresh));
-        const meta = this.getMetadata();
+      async ({ project, refresh }) => {
+        const target = resolveProject(project);
+        await this.ensureSynced(target, Boolean(refresh));
+        const state = this.getOrInitState(target);
+        const meta = this.getMetadata(target);
         return {
           content: [
             {
               type: "text",
-              text: this.state.content,
+              text: state.content,
             },
             {
               type: "text",
@@ -561,8 +867,12 @@ export class HandoffHub extends DurableObject<Env> {
       {
         title: "Write handoff.md",
         description:
-          "Replace the contents of handoff.md, commit to GitHub when configured, and notify all subscribed agents.",
+          "Replace a project's handoff.md contents (creating the file on GitHub if new), commit when configured, and notify subscribers of that project.",
         inputSchema: {
+          project: z
+            .string()
+            .optional()
+            .describe("Project name (defaults to this session's default project)."),
           content: z.string().describe("Full markdown contents to write."),
           commitMessage: z
             .string()
@@ -574,8 +884,10 @@ export class HandoffHub extends DurableObject<Env> {
             .describe("Optional SHA for optimistic concurrency control."),
         },
       },
-      async ({ content, commitMessage, expectedSha }) => {
+      async ({ project, content, commitMessage, expectedSha }) => {
+        const target = resolveProject(project);
         const meta = await this.writeContent({
+          project: target,
           content,
           commitMessage,
           expectedSha,
@@ -597,8 +909,12 @@ export class HandoffHub extends DurableObject<Env> {
       {
         title: "Append to handoff.md",
         description:
-          "Append a timestamped markdown section to handoff.md, commit to GitHub when configured (with one automatic retry on 409 conflict), and notify all subscribed agents.",
+          "Append a timestamped markdown section to a project's handoff.md, commit to GitHub when configured (with one automatic retry on 409 conflict), and notify subscribers of that project.",
         inputSchema: {
+          project: z
+            .string()
+            .optional()
+            .describe("Project name (defaults to this session's default project)."),
           section: z
             .string()
             .min(1)
@@ -613,18 +929,28 @@ export class HandoffHub extends DurableObject<Env> {
             .describe("Optional GitHub commit message."),
         },
       },
-      async ({ section, author, commitMessage }) => {
-        await this.ensureSynced(false);
+      async ({ project, section, author, commitMessage }) => {
+        const target = resolveProject(project);
+        await this.ensureSynced(target, false);
         const ghConfig = getGitHubConfig(this.env);
+        const effectiveAuthor =
+          author?.trim() || entry?.authenticatedUser || undefined;
+        const filePath = this.getFilePathForProject(target);
         const message =
           commitMessage?.trim() ||
-          (author?.trim()
-            ? `chore(handoff): append update from ${author.trim()}`
-            : "chore(handoff): append update");
+          (effectiveAuthor
+            ? `chore(handoff): append update to ${filePath} from ${effectiveAuthor}`
+            : `chore(handoff): append update to ${filePath}`);
 
         const attemptAppend = async () => {
-          const nextContent = formatAppend(this.state.content, section, author);
+          const current = this.getOrInitState(target);
+          const nextContent = formatAppend(
+            current.content,
+            section,
+            effectiveAuthor,
+          );
           return this.writeContent({
+            project: target,
             content: nextContent,
             commitMessage: message,
             source: "mcp:append_handoff",
@@ -636,7 +962,7 @@ export class HandoffHub extends DurableObject<Env> {
           meta = await attemptAppend();
         } catch (err) {
           if (err instanceof GitHubConflictError && ghConfig) {
-            await this.ensureSynced(true);
+            await this.ensureSynced(target, true);
             meta = await attemptAppend();
           } else {
             throw err;
@@ -659,8 +985,12 @@ export class HandoffHub extends DurableObject<Env> {
       {
         title: "Wait for handoff.md update",
         description:
-          "Long-poll for a handoff.md update newer than sinceRevision. Useful for clients that do not consume resource update notifications.",
+          "Long-poll for an update to a project's handoff.md newer than sinceRevision. Useful for clients that do not consume resource update notifications.",
         inputSchema: {
+          project: z
+            .string()
+            .optional()
+            .describe("Project name (defaults to this session's default project)."),
           sinceRevision: z
             .number()
             .int()
@@ -675,29 +1005,32 @@ export class HandoffHub extends DurableObject<Env> {
             .describe("Maximum seconds to wait (1–25, default 20)."),
         },
       },
-      async ({ sinceRevision, timeoutSeconds }) => {
-        await this.ensureSynced(false);
-        const targetRevision = sinceRevision ?? this.state.revision;
+      async ({ project, sinceRevision, timeoutSeconds }) => {
+        const target = resolveProject(project);
+        await this.ensureSynced(target, false);
+        const state = this.getOrInitState(target);
+        const targetRevision = sinceRevision ?? state.revision;
         const clampedSeconds = Math.min(25, Math.max(1, timeoutSeconds ?? 20));
 
-        if (this.state.revision > targetRevision) {
+        if (state.revision > targetRevision) {
           return {
             content: [
               {
                 type: "text",
                 text: JSON.stringify(
-                  { updated: true, ...this.getMetadata() },
+                  { updated: true, ...this.getMetadata(target) },
                   null,
                   2,
                 ),
               },
-              { type: "text", text: this.state.content },
+              { type: "text", text: state.content },
             ],
           };
         }
 
         const updated = await new Promise<boolean>((resolve) => {
           const waiter: WaiterEntry = {
+            project: target,
             sinceRevision: targetRevision,
             resolve,
             timer: setTimeout(() => {
@@ -709,18 +1042,19 @@ export class HandoffHub extends DurableObject<Env> {
           void this.schedulePollIfNeeded();
         });
 
+        const latest = this.getOrInitState(target);
         return {
           content: [
             {
               type: "text",
               text: JSON.stringify(
-                { updated, ...this.getMetadata() },
+                { updated, ...this.getMetadata(target) },
                 null,
                 2,
               ),
             },
             ...(updated
-              ? [{ type: "text" as const, text: this.state.content }]
+              ? [{ type: "text" as const, text: latest.content }]
               : []),
           ],
         };
@@ -734,12 +1068,15 @@ export class HandoffHub extends DurableObject<Env> {
     if (!getGitHubConfig(this.env)) {
       return;
     }
-    if (!this.hasActiveListeners()) {
+    const activeProjects = this.getActiveProjects();
+    if (activeProjects.length === 0) {
       return;
     }
 
     try {
-      await this.ensureSynced(true);
+      await Promise.allSettled(
+        activeProjects.map((project) => this.ensureSynced(project, true)),
+      );
     } catch (err) {
       console.error("Scheduled GitHub sync failed:", err);
     } finally {
@@ -754,11 +1091,55 @@ export class HandoffHub extends DurableObject<Env> {
 
     if (url.pathname === "/internal/sync" && request.method === "POST") {
       try {
-        const result = await this.ensureSynced(true);
-        return new Response(JSON.stringify({ ok: true, ...result }), {
-          status: 200,
-          headers: { "Content-Type": "application/json; charset=utf-8" },
-        });
+        let targets: string[] | null = null;
+        try {
+          const body = (await request.json()) as {
+            projects?: string[] | "all";
+          };
+          if (Array.isArray(body?.projects)) {
+            targets = body.projects.map((p) => normalizeProjectName(p));
+          } else if (body?.projects === "all") {
+            targets = null;
+          }
+        } catch {
+          // Empty/non-JSON body defaults to syncing all active + known projects
+        }
+
+        const uniqueTargets = targets
+          ? Array.from(new Set(targets))
+          : Array.from(
+              new Set([
+                DEFAULT_PROJECT,
+                ...this.getActiveProjects(),
+                ...this.projects.keys(),
+              ]),
+            );
+
+        // Invalidate directory listing cache when a webhook push arrives
+        this.cachedGitHubProjectsAt = 0;
+
+        const results = await Promise.all(
+          uniqueTargets.map((project) => this.ensureSynced(project, true)),
+        );
+        const primary =
+          results.length === 1
+            ? results[0]
+            : (results.find((r) => r.project === DEFAULT_PROJECT) ??
+              results[0]);
+
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            results,
+            updated: results.some((r) => r.updated),
+            revision: primary?.revision ?? 0,
+            sha: primary?.sha ?? null,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          },
+        );
       } catch (err) {
         return new Response(
           JSON.stringify({
@@ -774,30 +1155,59 @@ export class HandoffHub extends DurableObject<Env> {
     }
 
     if (url.pathname === "/handoff.md" && request.method === "GET") {
-      await this.ensureSynced(false);
+      let project: string;
+      try {
+        project = normalizeProjectName(url.searchParams.get("project"));
+      } catch (err) {
+        return new Response(
+          err instanceof Error ? err.message : "Invalid project name",
+          { status: 400 },
+        );
+      }
+      await this.ensureSynced(project, false);
+      const state = this.getOrInitState(project);
       const headers = new Headers({
         "Content-Type": "text/markdown; charset=utf-8",
-        "X-Handoff-Revision": String(this.state.revision),
+        "X-Handoff-Project": project,
+        "X-Handoff-Revision": String(state.revision),
       });
-      if (this.state.sha) {
-        headers.set("ETag", `"${this.state.sha}"`);
+      if (state.sha) {
+        headers.set("ETag", `"${state.sha}"`);
       }
-      return new Response(this.state.content, { status: 200, headers });
+      return new Response(state.content, { status: 200, headers });
     }
 
     if (url.pathname === "/mcp") {
       const sessionId = request.headers.get("mcp-session-id");
+      const authenticatedUser =
+        request.headers.get("X-Authenticated-User")?.trim() || undefined;
 
       if (sessionId) {
         const existing = this.sessions.get(sessionId);
         if (!existing) {
           return jsonRpcError(404, -32001, "Session not found");
         }
+        if (authenticatedUser) {
+          existing.authenticatedUser = authenticatedUser;
+        }
         return existing.transport.handleRequest(request);
       }
 
       if (request.method === "POST") {
-        const { server, transport } = this.createSession();
+        let defaultProject: string;
+        try {
+          defaultProject = normalizeProjectName(url.searchParams.get("project"));
+        } catch (err) {
+          return jsonRpcError(
+            400,
+            -32602,
+            err instanceof Error ? err.message : "Invalid project parameter",
+          );
+        }
+        const { server, transport } = this.createSession(
+          defaultProject,
+          authenticatedUser,
+        );
         await server.connect(transport);
         return transport.handleRequest(request);
       }

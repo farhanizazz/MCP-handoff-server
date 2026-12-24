@@ -1,3 +1,5 @@
+import type { Env } from "./types.js";
+
 const textEncoder = new TextEncoder();
 
 export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -11,27 +13,59 @@ export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-export function verifyBearerToken(
-  request: Request,
-  expectedToken?: string,
+export function isAllowedGitHubUser(
+  login: string,
+  env: Pick<Env, "ALLOWED_GITHUB_USERS" | "GITHUB_OWNER">,
 ): boolean {
-  if (!expectedToken || expectedToken.trim() === "") {
+  const normalizedLogin = login.trim().toLowerCase();
+  if (!normalizedLogin) {
+    return false;
+  }
+
+  const rawAllowlist = env.ALLOWED_GITHUB_USERS?.trim() ?? "";
+  if (rawAllowlist === "*") {
     return true;
   }
 
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader) {
+  const entries = (
+    rawAllowlist.length > 0
+      ? rawAllowlist.split(",")
+      : [env.GITHUB_OWNER ?? ""]
+  )
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+
+  if (entries.length === 0) {
     return false;
   }
 
-  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-  if (!match) {
-    return false;
+  if (entries.includes("*")) {
+    return true;
   }
 
-  const provided = textEncoder.encode(match[1]);
-  const expected = textEncoder.encode(expectedToken);
-  return timingSafeEqual(provided, expected);
+  return entries.includes(normalizedLogin);
+}
+
+export function parseCookies(cookieHeader: string | null): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) {
+    return cookies;
+  }
+
+  for (const part of cookieHeader.split(";")) {
+    const eqIndex = part.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const name = part.slice(0, eqIndex).trim();
+    const rawValue = part.slice(eqIndex + 1).trim();
+    if (!name) continue;
+    try {
+      cookies[name] = decodeURIComponent(rawValue);
+    } catch {
+      cookies[name] = rawValue;
+    }
+  }
+
+  return cookies;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
