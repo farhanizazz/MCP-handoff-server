@@ -123,7 +123,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "2. Concierge Agent (front_man)\nHandles Order, Payment Check\n& Notifies Customer",
+    "text": "2. Concierge (front_man)\nHandles Order, Payment Check\n& Notifies Customer",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
