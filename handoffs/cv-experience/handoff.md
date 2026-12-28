@@ -118,11 +118,28 @@ This handoff project stores verified, result-based metrics, CV bullet drafts, an
 
 ---
 
+## 3. KawanSehat
+
+- **Context**: Apple Developer Academy @ Infinite Learning · Batam
+- **Timeline**: Mar 2026
+- **Role**: Lead Designer & Developer
+- **Scope**: 14 screens delivered in a 2-week sprint
+
+### Verified Quantified CV Bullet
+- "Delivered 14 screens in a 2-week sprint, resolving 2 functional/flow bugs during QA and refactoring duplicate AI-generated code."
+
+### QA & Technical Debt Findings
+1. **Functional/Flow Bug — Onboarding screen order**: Incorrect screen sequence compared to design specs.
+2. **Functional Bug — Incomplete Profile Edit**: Profile Edit functionality was not implemented completely against requirements.
+3. **Code Quality / Refactor (not a UI/functional bug)**: Teammate's AI-generated code introduced duplicate functions requiring manual cleanup and refactoring.
+
+---
+
 ## Next Projects Queue
 - [x] RAT-SET-GO (Sep – Dec 2026)
 - [x] Dolan (Jul – Aug 2026)
 - [ ] Genjreng (May – Jul 2026)
-- [ ] KawanSehat (Mar 2026)
+- [x] KawanSehat (Mar 2026)
 - [ ] PT. Venturo Pro Indonesia (Jan – Jul 2025)
 - [ ] PT. Mitra Informatika (Jan – Jun 2024)
 - [ ] StyleStash (2024)
