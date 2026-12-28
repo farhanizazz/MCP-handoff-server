@@ -9,10 +9,10 @@ This handoff project stores verified, result-based metrics, CV bullet drafts, an
 - **Context**: Apple Developer Academy @ Infinite Learning · Batam
 - **Timeline**: Sep 2026 – Dec 2026
 - **Role**: iOS Developer & UX Researcher
-- **Stack**: SwiftUI, SpriteKit, Vision, GitHub, AI-Assisted Coding Tools
+- **Stack**: SwiftUI, SpriteKit, Vision, GitHub, Notion (task tickets), AI-Assisted Coding Tools
 
 ### Verified Quantified CV Bullets
-- "Built 4 core gameplay screens in 2 weeks using AI-assisted coding tools, reviewing 10+ PRs/commits to keep team deployments stable."
+- "Built 4 core gameplay screens in 2 weeks from Notion tickets using AI-assisted coding tools; reviewed 10+ PRs/commits to keep deployments stable."
 - "Validated gameplay with 5 testers/children, surfacing 5 UX blind spots resolved before TestFlight/App Store release."
 
 ### The 5 UX Blind Spots Surfaced & Resolved
@@ -135,10 +135,22 @@ This handoff project stores verified, result-based metrics, CV bullet drafts, an
 
 ---
 
+## 4. Genjreng
+
+- **Context**: Apple Developer Academy @ Infinite Learning · Batam
+- **Timeline**: May 2026 – Jul 2026
+- **Role**: Lead Designer & Developer
+- **Tools**: Sketch, SwiftUI, watchOS, Miro Kanban (task management)
+
+### Verified Quantified CV Bullet
+- "Coordinated priorities, ownership, and a ~33-item backlog in Miro Kanban across a 5-member cross-functional team to deliver on schedule."
+
+---
+
 ## Next Projects Queue
 - [x] RAT-SET-GO (Sep – Dec 2026)
 - [x] Dolan (Jul – Aug 2026)
-- [ ] Genjreng (May – Jul 2026)
+- [x] Genjreng (May – Jul 2026) *(tool recorded; add sprint/playtest numbers if available)*
 - [x] KawanSehat (Mar 2026)
 - [ ] PT. Venturo Pro Indonesia (Jan – Jul 2025)
 - [ ] PT. Mitra Informatika (Jan – Jun 2024)
