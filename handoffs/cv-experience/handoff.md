@@ -63,8 +63,64 @@ This handoff project stores verified, result-based metrics, CV bullet drafts, an
 
 ---
 
+## 2. Dolan
+
+- **Context**: Apple Developer Academy @ Infinite Learning · Batam
+- **Timeline**: Jul 2026 – Aug 2026
+- **Role**: Product Designer
+- **Tools**: Figma, Sketch, Miro, User Interviews, Usability Testing
+
+### Verified Quantified CV Bullet
+- "Validated 4 core flows with 8+ testers, identifying and resolving 13 usability friction points before handoff."
+
+### Synthesized Usability Findings & Action Plans (Miro Board: 4 Flows, 13 Friction Points)
+
+*Note: Synthesized from usability testing board across 4 core scenarios plus documented session notes from Alisa, Rizal, and Aries.*
+
+#### Flow 1: Create Activity (`User bisa buat aktivitas`) · 4 Friction Points
+1. **Form overwhelm**: Users completed the flow but felt surprised by the amount of fields on the Create Activity form without guidance.
+   - *Action Plan*: Add onboarding for the Create Activity page.
+2. **Scroll discoverability**: Users did not realize the Create Activity form was scrollable.
+   - *Action Plan*: Add a bottom blur/fade indicator and a slim scrollbar on the side.
+3. **Missing finish time**: Users were confused when scheduling activities because there was no finish time field.
+   - *Action Plan*: Add a finish time input on the Create Activity page.
+4. **Card vs. form visual inconsistency**: Activity cards displayed a wallet/budget icon on tags, but the Create Activity form did not show the same icon.
+   - *Action Plan*: Display matching icons from Activity Card tags inside the Create Activity form.
+
+#### Flow 2: Join Activity (`User bisa join aktivitas`) · 4 Friction Points
+1. **Unclear Home section separation**: Users struggled to distinguish between `Today's Activities` and `Discover New Activity` on the Home screen.
+   - *Action Plan*: Rename `Today's Activities` to `Your Today's Activities` to clearly mark activities the user has already joined before they start.
+2. **Abrupt post-join navigation**: Users felt the flow jumped too suddenly when joining an activity redirected them straight into the room chat.
+   - *Action Plan*: Add host-configurable join methods on Create Activity:
+     - `Auto Join`: Participants join immediately without host approval.
+     - `Approval Required`: `Request to Join` button changes to `Waiting` after submission; host receives a join-request notification; upon approval, participant receives confirmation notification and unlocks the activity room chat.
+3. **Missing role indicator on cards**: On `Today's Activities` and `Registered Activities`, users had to tap into each card just to see if they were a Participant or Host.
+   - *Action Plan*: Add a `Participant` or `Host` label directly on cards in `Today's Activities` and `Registered Activities`.
+4. **No search in Registered Activities**: Users felt confused because they could not search their list of registered activities.
+   - *Action Plan*: Add a search bar component on the `Registered Activity` list page.
+
+#### Flow 3: Discover & Invite New People (`User bisa mencari orang baru dan mengajak orang baru beraktivitas`) · 3 Friction Points
+1. **Indirect invitation flow**: Users struggled to invite someone directly into an activity because they were forced to go through chat manually.
+   - *Action Plan*: Add direct invite participant controls on the Create Activity form, on each user's profile page, and inside chat.
+2. **Overly formal profile fields**: Displaying gender and age publicly made user profiles feel too formal/corporate.
+   - *Action Plan*: Keep gender and age system-internal (hidden from public profiles) and use them solely as optional host-side eligibility filters when creating an activity (restricting visibility to matching gender/age ranges).
+3. **No friends list**: Users could not see the list of people they had already added/befriended in the app.
+   - *Action Plan*: Add a `Friends` section to the user profile.
+
+#### Flow 4: Review Users (`User bisa review orang`) · 2 Friction Points
+1. **Inconsistent Submit button layout**: The long `Submit` button placement on the Review page was inconsistent with other buttons in the app.
+   - *Action Plan*: Standardize the Submit button layout anchored at the bottom of the Review page.
+2. **Ambiguous review context**: Users were unsure whether reviews applied to the person generally or to their behavior during a specific activity.
+   - *Action Plan*: Allow users to review participants directly from the Activity page.
+
+### Additional Raw Notes Tracked (`Misc` & Tester Log)
+- Documented tester feedback in the Miro board included **Alisa**, **Rizal**, and **Aries** (covering extra backlog ideas such as notification inbox for join requests, public/private/friends-only activity visibility, map-first discovery view, reminders/alarms for upcoming hosted/joined activities, simplified hobby tag icons, segmented controls for 2–3 option selectors, and optional activity-linked reviews).
+
+---
+
 ## Next Projects Queue
-- [ ] Dolan (Jul – Aug 2026)
+- [x] RAT-SET-GO (Sep – Dec 2026)
+- [x] Dolan (Jul – Aug 2026)
 - [ ] Genjreng (May – Jul 2026)
 - [ ] KawanSehat (Mar 2026)
 - [ ] PT. Venturo Pro Indonesia (Jan – Jul 2025)
