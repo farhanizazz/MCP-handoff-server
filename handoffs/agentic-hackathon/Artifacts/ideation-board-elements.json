@@ -18,7 +18,7 @@
     "y": 58,
     "width": 1300,
     "height": 24,
-    "text": "Implicit Store UI • 3-Agent Storefront (Concierge + QRIS Verifier + Supplier Router) • 3 Cross-Origin Supplier Sites",
+    "text": "Implicit Store UI • 3-Agent Storefront • Midtrans Sandbox QRIS (CF Worker) • 3 Cross-Origin Supplier Sites",
     "fontSize": 16,
     "fontFamily": "helvetica",
     "strokeColor": "#495057"
@@ -45,7 +45,7 @@
     "y": 118,
     "width": 1180,
     "height": 28,
-    "text": "ORIGIN 1: Storefront (store.pages.dev) — Implicit Product UI + Collapsible Agent Drawer (BYOK / Zero-Key Demo)",
+    "text": "ORIGIN 1: Storefront (store.pages.dev) — Browser-Native Agents + CF Worker Backend (BYOK / Zero-Key Demo)",
     "fontSize": 19,
     "fontFamily": "helvetica",
     "strokeColor": "#2f9e44"
@@ -63,7 +63,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "1. Customer Orders & Pays\nGame/UID + Sandbox QRIS\n(UID-Only Guardrail)",
+    "text": "1. Customer Orders & Pays\nGame/UID + Midtrans QRIS\n(UID-Only Guardrail)",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
@@ -79,7 +79,7 @@
     "fillStyle": "solid",
     "strokeWidth": 3,
     "roundness": { "type": 3 },
-    "text": "6. Customer Notified!\nOrder DONE + Live Trace +\nWeb Crypto SHA-256 Receipt",
+    "text": "6. Customer Notified!\nOrder DONE (or Refunded)\n+ Web Crypto SHA-256 Receipt",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
@@ -123,7 +123,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "2. Concierge (front_man)\nHandles Order, Payment Check\n& Notifies Customer",
+    "text": "2. Concierge (front_man)\nRequests QR, Checks Status\n& Notifies Customer",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
@@ -139,7 +139,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "Payment Verifier (Sub-Agent)\nChecks QRIS Payment Log\n(Code Decides Settlement)",
+    "text": "Midtrans Payment Verifier\n/api/qris/create & /status\n(CF Worker + Server Key)",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
@@ -155,7 +155,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "QRIS Payment Log\nAmount • Ref • Status\n(No Screenshot OCR)",
+    "text": "Midtrans Sandbox API\nReal QRIS • Settlement Check\nAuto-Refund on Stockout",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
@@ -188,7 +188,7 @@
     "fillStyle": "solid",
     "strokeWidth": 2,
     "roundness": { "type": 3 },
-    "text": "4–5. Decide Best & Make Purchase\nCode Picks Best In-Stock Supplier -> Confirmed Buy\nReturns SHA-256 Receipt to Concierge",
+    "text": "4–5. Decide Best & Fulfill\nCode Picks Winner (or Stockout Refund)\nReturns SHA-256 Receipt to Concierge",
     "fontSize": 14,
     "fontFamily": "helvetica"
   },
