@@ -2,40 +2,62 @@
 
 > **Hackathon**: [The Open Agentic Web Challenge (Cognizant / Devpost)](https://cognizant-agenticweb.devpost.com/)  
 > **Submission Deadline**: January 11, 2027, 8:00 AM PST (16:00 UTC)  
-> **Architecture Board**: [ideation-board.excalidraw](./ideation-board.excalidraw) (live canvas: `http://127.0.0.1:3000`)
+> **Architecture Board**: [ideation-board.excalidraw](./ideation-board.excalidraw) (live canvas: `http://127.0.0.1:3000`)  
+> **Lo-Fi PRD**: [prd-lofi.md](./prd-lofi.md)
 
 ---
 
-## 1. Locked Architecture Summary (Unified Single-Flow Implicit Storefront)
+## 1. Locked Architecture Summary (Unified Single-Flow + Midtrans Sandbox Backend)
 
-**Core Pitch**: Automate a real-world WhatsApp game top-up reseller business as a **4-origin, 100% static Open Agentic Web ecosystem**. Customers experience one clean, button-driven top-up storefront (**zero chatbot friction required**; collapsible Agent Drawer kept for `check_site.mjs` conformance and power overrides). Behind the browser UI, a **3-agent network** verifies the sandbox QRIS payment log, queries **3 live independent Supplier Agentic Websites** cross-origin for real-time rates/stock/speed, picks the best valid supplier deterministically, confirms the fulfillment buy, and returns a **Web Crypto SHA-256 receipt**.
+**Core Pitch**: Automate a real-world WhatsApp game top-up reseller business as a **4-origin Open Agentic Web ecosystem**. Customers experience one clean, button-driven top-up storefront (**zero chatbot friction required**; collapsible Agent Drawer kept for `check_site.mjs` conformance and power overrides). All **agent networks execute strictly in the visitor's browser** on the visitor's BYOK/proxy key, while a lightweight **Cloudflare Pages Functions / Workers backend (KV/D1)** securely proxies the **Midtrans Sandbox Core API** for real QRIS generation, payment-status checks, refunds, and persistent stock/order state.
 
-*(Open-Network framing: Because browser-native cross-site calls display a visitor consent card naming supplier origins, the storefront is framed transparently as an **Open-Network Automated Top-Up Store** that routes every order across verified independent suppliers for the best rate & fastest delivery.)*
+*(Per the Open Agentic Web spec/FAQ, having a backend server for payment/booking/persistence is explicitly allowed — only the agent runtime and BYOK LLM key must remain in the browser.)*
 
-### Four Static HTTPS Origins (Cloudflare Pages, `Access-Control-Allow-Origin: *`)
+### Four HTTPS Origins (Cloudflare Pages, `Access-Control-Allow-Origin: *`)
 
-| Origin | Network | Role | Key Capabilities |
+| Origin | Network / Backend | Role | Key Capabilities |
 | :--- | :--- | :--- | :--- |
-| **1. Main Storefront** (`store.pages.dev`) | `storefront.network.json` (**3 agents**: `concierge_agent` `front_man`, `payment_verifier`, `supplier_router_agent`) | Public **Implicit Storefront UI** + Live Fulfillment Pipeline + Collapsible Agent Drawer | Normal game cards/UID/QRIS UI (zero typing needed) + optional zero-key guided walkthrough + BYOK/custom proxy; **UID-only anti-password guardrail**; grounded `website_check_qris_log` check (catches unpaid/underpaid/duplicate/mismatched refs); cross-origin fan-out via `allowed_peers` + visitor consent card; deterministic best-supplier selector; irreversible confirmation gate; **Web Crypto SHA-256 receipt** |
+| **1. Main Storefront** (`store.pages.dev`) | `storefront.network.json` (**3 browser agents**: `concierge_agent` `front_man`, `payment_verifier`, `supplier_router_agent`) + **Cloudflare Worker (`functions/api/*` + KV/D1)** | Public **Implicit Storefront UI** + Live Fulfillment Pipeline + Collapsible Agent Drawer | Normal game cards/UID/Midtrans QRIS UI + optional zero-key guided walkthrough + BYOK/custom proxy; **UID-only anti-password guardrail**; Concierge requests real **Midtrans Sandbox QRIS** & verifies settlement via Worker API; cross-origin fan-out via `allowed_peers` + visitor consent card; deterministic best-supplier selector + stockout protection/refund; **Web Crypto SHA-256 receipt** |
 | **2. Supplier Alpha** (`supplier-alpha.pages.dev`) | `supplier_alpha.network.json` + `bridge/` | Independent Supplier Agentic Website | Fastest instant fulfillment (~1 min), slightly higher wholesale price (`read`: stock/quote; `irreversible write`: wholesale buy scoped to Storefront origin) |
 | **3. Supplier Beta ★** (`supplier-beta.pages.dev`) | `supplier_beta.network.json` + `bridge/` | Independent Supplier Agentic Website | Best overall value, fast (~2 min), healthy stock |
 | **4. Supplier Gamma** (`supplier-gamma.pages.dev`) | `supplier_gamma.network.json` + `bridge/` | Independent Supplier Agentic Website | Cheapest listed price, partial out-of-stock / stale quote (proves deterministic fallback!) |
 
+### Lightweight Backend: Midtrans Sandbox Core API (Cloudflare Worker)
+`MIDTRANS_SERVER_KEY` lives **exclusively** in Cloudflare environment secrets (never exposed to browser JS or LLM prompts). Conversely, the visitor's **BYOK LLM API key** stays **exclusively** in the browser (never sent to the Worker or suppliers).
+
+| Worker Endpoint | Midtrans Sandbox Upstream | Purpose |
+| :--- | :--- | :--- |
+| `POST /api/qris/create` | `POST /v2/charge` (`payment_type: "qris"`) | Creates real Midtrans Sandbox QRIS charge; returns `order_id`, `gross_amount`, `expiry_time`, and scannable QR image URL (`actions[0].url`) |
+| `GET /api/qris/status?order_id=...` | `GET /v2/{order_id}/status` | Deterministic check: verifies `transaction_status === "settlement"` and exact `gross_amount` (catches pending/expired/underpaid/mismatched) |
+| `POST /api/qris/refund` (or `/cancel`) | Midtrans Sandbox refund / cancel endpoint | Handles post-payment total stockout refunds safely, persisting status in KV/D1 and returning data for a **SHA-256 Refund Receipt** |
+| `POST /api/demo/reset-stock` | KV/D1 internal state | Safeguard so judges never hit an empty store after another judge depletes demo stock (plus optional scheduled auto-restock) |
+
+- **Live Judge Testing:** Pair the real QRIS code with a direct link to the **Midtrans Sandbox QRIS Simulator** (`https://simulator.sandbox.midtrans.com/v2/qris/index`) so judges can pay the exact generated QR live, alongside a clearly labelled **Zero-Key Guided Walkthrough** mode for instant 15-second skimming.
+- **Persistent State:** Orders, settlement status, refund records, and atomic supplier stock live in **Cloudflare KV/D1** (never-sleeping free tier, zero cold-start failures during Jan 11–18 judging).
+
 ### Single-Flow Execution Pipeline
-1. **Customer Orders & Pays** — Selects game/pack, enters UID/Server/Region (zero passwords), confirms order, and pays sandbox QRIS invoice ("Simulate Paid" updates the sandbox QRIS payment log).
-2. **Concierge Agent (`front_man`) → Payment Verifier (Sub-Agent)** — Deterministically verifies the QRIS payment log (`amount`, `ref_id`, status, no duplicate/expiry issues).
+1. **Customer Orders & Requests QRIS** — Selects game/pack, enters UID/Server/Region (zero passwords), confirms irreversible order; `Concierge` calls `POST /api/qris/create` to display a real **Midtrans Sandbox QRIS** code (with copyable QR URL + Simulator link).
+2. **Concierge Agent (`front_man`) → Payment Verifier (Sub-Agent)** — Polls/checks `GET /api/qris/status` deterministically (`settlement` + exact `gross_amount`).
 3. **Supplier Router Agent (Sub-Agent)** — Calls all 3 external Supplier Agentic Websites cross-origin (after visitor consent card) via shared silent reads (`bridge/` hidden iframes) to collect live pricelists, stock, and delivery speed.
 4. **Code Decides Best & Executes Confirmed Buy** — Deterministic JS filters out out-of-stock/stale quotes and selects the winning supplier (`Supplier Beta ★`), gates the irreversible wholesale purchase behind explicit confirmation (model explains, code decides).
-5. **Concierge Notifies Customer** — Marks order **DONE**, displays the live step-by-step fulfillment trace, and issues a verifiable **Web Crypto SHA-256 receipt** pinning QRIS ref + verified UID + winning supplier quote.
+5. **Concierge Notifies Customer** — Marks order **DONE** (or handles stockout recovery below), displays the live step-by-step fulfillment trace, and issues a verifiable **Web Crypto SHA-256 receipt** pinning Midtrans `order_id`/QRIS ref + verified UID + winning supplier quote (or refund record).
+
+### Three Stockout Recovery Scenarios
+1. **Partial Stockout (1–2 Suppliers Out, Another Available):** Mute/strikethrough out-of-stock supplier (`Out of Stock — Skipped`), auto-select `Supplier Beta ★`, show calm note: *"Supplier Gamma was out of stock — automatically rerouted to Supplier Beta at no extra cost to you."*
+2. **Total Stockout *Before* Payment:** Disable checkout CTA for that SKU and let `Concierge` surface a smart 1-click alternative (e.g., `2 × 172 Diamonds` or `1 × Weekly Diamond Pass`).
+3. **Total Stockout *After* Midtrans QRIS Payment (Race Condition):** Show an amber **"Payment Safe — Stockout Protection"** card with 3 clear CTAs:
+   - **Swap to In-Stock Equivalent Bundle** *(primary if available)*
+   - **Instant Full Refund** *(calls `/api/qris/refund`, marks `REFUNDED`, emits **Web Crypto SHA-256 Refund Receipt**)*
+   - **Re-Check Suppliers** *(retries all 3 origins against live backend stock)*
 
 ### Non-Negotiable Principles & Spec Compliance
-- **Code Decides, Model Explains**: Deterministic JS executes UID/region validation, bundle math, QRIS payment-log checks, supplier ranking/fallback, and SHA-256 receipt signing — the LLM never guesses prices or fakes payment confirmation.
-- **Zero-Key Guided Walkthrough + Full BYOK/Proxy**: Judges can click through a labelled deterministic demo before pasting a key, and run the full live agent network with Otari, OpenRouter, or custom OpenAI-compatible proxies (LiteLLM, local Ollama). Keys never leave the browser or leak to supplier sites.
+- **Code Decides, Model Explains**: Deterministic JS executes UID/region validation, bundle math, Midtrans payment verification, supplier ranking/fallback, and SHA-256 receipt hashing — the LLM never guesses prices or fakes payment confirmation.
+- **Zero-Key Guided Walkthrough + Full BYOK/Proxy**: Judges can click through a labelled deterministic demo before pasting a key, and run the full live agent network with Otari, OpenRouter, or custom OpenAI-compatible proxies (LiteLLM, local Ollama). Keys never leave the browser or leak to the Worker or supplier sites.
 - **Zero-Password Policy (MVP)**: Strictly **UID + Server/Zone ID** only. Both UI copy and agent instructions actively warn users and refuse pasted passwords/OTPs. *(Post-MVP stretch note: 2-stage asymmetric Web Crypto Sealed Envelope with out-of-band `sly_data` handoff.)*
 - **Stage 1 Conformance (`check_site.mjs`)**: Every site publishes valid `agent-manifest.json`, `.network.json`, `agent-mcp.json`, `.well-known/`, `bridge/`, CORS headers, grounded `website_*` actions, and explicit confirmation dialogs on irreversible actions.
 
 ### Competitive Context (Checked Against 316 Submissions in `agentic_websites.md`)
-- **0 / 316** existing submissions cover game top-ups, digital vouchers, QRIS payment-log verification, or a multi-supplier top-up routing network — completely unclaimed niche.
+- **0 / 316** existing submissions cover game top-ups, digital vouchers, Midtrans/QRIS payment verification, or a multi-supplier top-up routing network — completely unclaimed niche.
 - *(Travel planner alternative was explicitly ruled out: heavily crowded with `TripSteward`+`CityGlide`+`MetroPass`, `TripMesh`, `Trip Relay`, `WayWeave`, and `Lantern Lane`.)*
 
 ### Initial 3-Game Catalog (Refine After GR Interview)
@@ -73,15 +95,16 @@ Goal: gather **concrete facts and past stories** from real orders — no opinion
 
 ### Solo Milestone Gate ("Ugly But Working" — Do Not Over-Polish CSS Solo)
 - [ ] GR interview notes folded into the 3-game catalog, real spreads, validation rules, and supplier scoring/fallback data.
+- [ ] Cloudflare Worker / Pages Functions wired to **Midtrans Sandbox Core API** (`/api/qris/create`, `/api/qris/status`, `/api/qris/refund`, `/api/demo/reset-stock` + KV/D1).
 - [ ] Barebones functional **Origin 1 Storefront** + **3 local Supplier stubs** (`serve_site.mjs` on 4 distinct hostnames/ports):
-  - [ ] Implicit UI order -> UID check & anti-password guardrail -> sandbox QRIS invoice -> "Simulate Paid" -> `payment_verifier` checks QRIS log -> `supplier_router_agent` calls all 3 cross-origin Supplier sites (`check_partner.mjs` passes) -> deterministic code selects winner (skipping Gamma out-of-stock) -> confirmed buy -> SHA-256 receipt displayed.
+  - [ ] Implicit UI order -> UID check & anti-password guardrail -> real Midtrans Sandbox QRIS -> `payment_verifier` checks settlement -> `supplier_router_agent` calls all 3 cross-origin Supplier sites (`check_partner.mjs` passes) -> deterministic code selects winner (skipping Gamma out-of-stock) OR triggers stockout recovery/refund -> SHA-256 receipt displayed.
   - [ ] Collapsible Agent Drawer works with BYOK/custom proxy and passes `node conformance/check_site.mjs` locally.
 
 ### Exact 4-Person Squad Roles (Zero Merge Conflicts)
 
 | Member | Skillset | Owns | Direct Judging Impact |
 | :--- | :--- | :--- | :--- |
-| **You (Lead Architect & Domain)** | Domain + Architecture | GR interview, catalog/validation/QRIS rules, core `storefront.network.json` (3 agents), deterministic scoring & SHA-256 receipt logic, final integration | *Quality of Idea (25%)* + *Tech (25%)* |
-| **Friend 1** | **UI/UX Designer** | Visual identity, design tokens, responsive storefront, live Fulfillment Pipeline bar, supplier comparison cards, receipt UI | *Design (25%)* — turns functional MVP into a real product |
+| **You (Lead Architect & Domain)** | Domain + Architecture | GR interview, catalog/validation/stockout rules, core `storefront.network.json` (3 agents), CF Worker + Midtrans Sandbox integration, deterministic scoring & SHA-256 receipt logic, final integration | *Quality of Idea (25%)* + *Tech (25%)* |
+| **Friend 1** | **UI/UX Designer** | Visual identity, design tokens, responsive storefront, Midtrans QRIS panel, live Fulfillment Pipeline bar, stockout protection & receipt UI | *Design (25%)* — turns functional MVP into a real product |
 | **Friend 2** | **Tech** | Builds & deploys the **3 independent Supplier Agentic Websites** (`alpha`, `beta`, `gamma`, separate folders/origins, `bridge/`, CORS `_headers`), multi-proxy QA (Otari/OpenRouter/Ollama), `check_partner.mjs` & `check_site.mjs` automation *(+ stretch: forkable reseller kit)* | *Tech (25%)* + *Potential Impact (25%)* |
 | **Friend 3** | **Videographer (+ learning tech)** | First-time-user QA on the functional MVP, parallel 120s beat-by-beat storyboard/script/demo-prompt dry runs, Devpost write-up & `docs/agentic_websites.md` PR, motion overlays & pro-grade **<2-min live browser demo video** | *Pitch & Storytelling* |
