@@ -5,16 +5,16 @@
 
 ```mermaid
 flowchart TD
-    subgraph O1["ORIGIN 1: Storefront (store.pages.dev) — Implicit Product UI + Collapsible Agent Drawer (BYOK / Zero-Key Demo)"]
-        C1["1. Customer Orders & Pays (Game/UID + Sandbox QRIS • UID-Only Guardrail)"]
-        C6["6. Customer Notified! (Order DONE + Live Trace + Web Crypto SHA-256 Receipt)"]
+    subgraph O1["ORIGIN 1: Storefront (store.pages.dev) — Browser-Native Agents + CF Worker Backend (BYOK / Zero-Key Demo)"]
+        C1["1. Customer Orders & Pays (Game/UID + Midtrans QRIS • UID-Only Guardrail)"]
+        C6["6. Customer Notified! (Order DONE or Refunded + Web Crypto SHA-256 Receipt)"]
 
         subgraph NET["Browser-Native 3-Agent Network (storefront.network.json) — Code Decides, Model Explains"]
-            AC["2. Concierge Agent (front_man) — Handles Order, Payment Check & Notifies Customer"]
-            AV["Payment Verifier (Sub-Agent) — Checks QRIS Payment Log (Code Decides Settlement)"]
-            QL["QRIS Payment Log (Amount • Ref • Status • No Screenshot OCR)"]
+            AC["2. Concierge (front_man) — Requests QR, Checks Status & Notifies Customer"]
+            AV["Midtrans Payment Verifier — /api/qris/create & /status (CF Worker + Server Key)"]
+            QL["Midtrans Sandbox API — Real QRIS • Settlement Check • Auto-Refund on Stockout"]
             AR["3. Supplier Router Agent (Sub-Agent) — Contacts All 3 Supplier Agentic Websites"]
-            CD["4–5. Decide Best & Make Purchase — Code Picks Best In-Stock Supplier -> Confirmed Buy -> Receipt"]
+            CD["4–5. Decide Best & Fulfill — Code Picks Winner (or Stockout Refund) -> Receipt"]
 
             AC --> AV
             AV --> QL
@@ -42,7 +42,7 @@ flowchart TD
 
     subgraph ROAD["EXECUTION ROADMAP (GR Interview -> Solo Functional MVP -> 4-Person Squad -> Ship Before Jan 11)"]
         P1["1. GR Interview (Mom Test): Real top 3 games, exact prices, failed orders & supplier switches"]
-        P2["2. Solo Functional MVP: Ugly-but-working / + 3 stubs passing check_site.mjs locally"]
+        P2["2. Solo Functional MVP: Ugly-but-working / + CF Worker Midtrans + 3 stubs passing check_site.mjs"]
         P3["3. 4-Person Squad Sprint: UI/UX • Tech (3 Suppliers + QA) • Videographer (<2m Demo + Pitch)"]
         P4["4. Ship (Before Jan 11): 4 Cloudflare Pages Origins + agentic_websites.md PR"]
 
@@ -53,5 +53,5 @@ flowchart TD
 ```
 
 ## Notes
-- Replaces the earlier two-sided (`/` + `/reseller/`) diagram with the cleaner **Unified Single-Flow Implicit Storefront**.
-- Previous password-pipeline sketch remains saved on the Excalidraw server snapshot named `before-final-blueprint`.
+- `MIDTRANS_SERVER_KEY` stays strictly in Cloudflare Worker environment secrets; visitor BYOK LLM API keys stay strictly in the browser.
+- Previous architecture snapshots (`before-final-blueprint`, `before-unified-single-flow`, `before-midtrans-update`) are saved on the local Excalidraw server.
